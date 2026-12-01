@@ -1,16 +1,8 @@
 {
   "name": "rubiks-cube-solver",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
-  "dependencies": {
-    "@solana/kit": "^8.5.0"
-  }
+  "private": true,
+  "type": "module",
+  "description": "Kociemba two-phase Rubik's Cube solver driven for short solutions",
+  "main": "bot/main.ts"
 }
