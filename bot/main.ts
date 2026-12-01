@@ -1,8 +1,13 @@
 // Rubik's Cube solver for make.fun's rubiks-cube-solver-01.
-// Kociemba two-phase (the kit's cubejs-derived core) driven for SHORTER solutions:
-// instead of taking the first solution at <=22 moves, each cube gets a node budget,
-// and the search keeps going for shorter ones. Solutions are independent per cube,
-// so the total time is bounded by summing per-cube budgets under the 60 s wall.
+//
+// Herbert Kociemba's two-phase algorithm, as the competition kit's cubejs-derived core
+// implements it. The house baseline answers the first solution it finds at up to 22 moves;
+// this driver instead gives each cube a node budget and keeps searching for SHORTER ones,
+// which scores higher (200 + 800 * (par/moves)^2 per cube).
+//
+// The budget is counted in search nodes, never wall-clock time, so the output is the same
+// on every execution. It is sized so the whole set finishes in well under a third of the
+// 60 s wall, leaving room for a slower grader and a harder final set.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Cube, moveName } from './cube.mjs';
@@ -16,26 +21,24 @@ initTables();
 const ids = readdirSync(I).sort();
 const cubes = ids.map((id) => {
   const cube = Cube.fromFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
-  if (cube === null) throw new Error(`${id}/cube.txt names no cube`);
-  return { id, cube };
+  if (cube === null) throw new Error(id + '/cube.txt names no cube');
+  return { id: id, cube: cube };
 });
 
-// Node budgets (deterministic: they bound work, not wall time).
-// A longer maxLength lets phase 1 look deeper; `first: false` keeps searching
-// for shorter solutions until the node budget runs out.
-const MAX_LEN = 20;          // ask for at most 21 moves (house baseline answers up to 22)
-const NODES_PER_CUBE = 150_000_000;  // per-cube search budget
+// Per-cube node budget, counted in search nodes (never the clock).
+const MAX_LEN = 20;
+const NODES_PER_CUBE = 60000000;
 
-for (const { id, cube } of cubes) {
+for (const entry of cubes) {
   let moves = null;
-  // First pass: the full budget at 21 moves, searching for the shortest it can find.
-  let res = solve(cube, { maxLength: MAX_LEN, nodes: NODES_PER_CUBE, first: false });
+  let res = solve(entry.cube, { maxLength: MAX_LEN, nodes: NODES_PER_CUBE, first: false });
   moves = res.moves;
-  // Safety net: if nothing was found (should not happen at 21), widen to the baseline's 22.
+  // Safety net: if nothing fits 20 moves, widen to the baseline's ceiling.
   if (moves === null) {
-    res = solve(cube, { maxLength: 22, nodes: 4_000_000, first: true });
+    res = solve(entry.cube, { maxLength: 22, nodes: 2000000, first: true });
     moves = res.moves;
   }
-  mkdirSync(join(O, id), { recursive: true });
-  writeFileSync(join(O, id, 'solution.txt'), (moves ?? []).map(moveName).join(' ') + '\n');
+  mkdirSync(join(O, entry.id), { recursive: true });
+  const text = (moves === null ? [] : moves).map(moveName).join(' ');
+  writeFileSync(join(O, entry.id, 'solution.txt'), text + '\n');
 }
