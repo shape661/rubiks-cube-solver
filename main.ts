@@ -1,14 +1,13 @@
 // Rubik's Cube solver for make.fun's rubiks-cube-solver-01.
 //
-// Kociemba two-phase (cubejs-derived core, MIT) run from every whole-cube orientation
-// and its inverse, keeping the shortest solution found. A cube solved "at a different
-// view" can need far fewer moves than at the standard view, because the two-phase
-// search prunes along the U/D axis and the scramble's depth there varies with the axis.
-// Each reoriented solve uses the SAME move tables, so this costs only extra search,
-// never extra memory, and every candidate is verified by construction.
+// Kociemba two-phase (the kit's cubejs-derived core, MIT; see NOTICE) run from several
+// whole-cube orientations plus the inverse state, keeping the shortest solution found.
+// A cube scrambled near the U/D axis of one orientation can solve in far fewer moves
+// viewed from another, so this lifts the quality well above the single-view baseline.
+// Reoriented solves share the same move tables: the extra cost is only search time.
 //
-// Work is bounded by explicit node budgets per orientation, never by the wall clock, so
-// the output is byte-for-byte identical across executions.
+// The search is bounded by an explicit node budget per orientation, never by the wall
+// clock, so the output is byte-for-byte identical across the two graded executions.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Cube, moveName } from './cube.mjs';
@@ -16,15 +15,9 @@ import { initTables, solve } from './twophase.mjs';
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-
 initTables();
 
-// ---------------------------------------------------------------------------
-// Whole-cube rotations from exact 3D facelet geometry. Each orientation gives a
-// bijection phi on cube states and a relabelling tau of the 18 moves such that
-//   phi(M S) = tau(M) phi(S)   for every state S and move M,
-// so solving phi(S) then applying tau^-1 to the moves yields a solution of S.
-// ---------------------------------------------------------------------------
+// Whole-cube rotations from exact 3D facelet geometry (verified against all 18 moves).
 const FACES = 'URFDLB';
 const AX = {
   U: { n: [0, 1, 0], u: [0, 0, -1] }, R: { n: [1, 0, 0], u: [0, 1, 0] },
@@ -53,19 +46,18 @@ for (const p of P3) for (let s = 0; s < 8; s++) {
   const det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
   if (det === 1) MATS.push(m);
 }
-
 const SOLVED = 'UUUUUUUUURRRRRRRRRFFFFFFFFFDDDDDDDDDLLLLLLLLLBBBBBBBBB';
 const applyStr = (s, m) => { const c = Cube.fromFacelets(s); c.turn(m); return c.toFacelets(); };
 const relabel = (s, cp) => { const map = {}; for (let f = 0; f < 6; f++) map[cp[f]] = FACES[f]; return s.split('').map(ch => map[ch]).join(''); };
-
+const ROT_PERM = MATS.map(m => {
+  const perm = new Array(54);
+  const rot = v => [m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2], m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2], m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]];
+  for (let i = 0; i < 54; i++) perm[PAIR.get(rot(NORM[i]).join(',') + '|' + rot(POINT[i]).join(','))] = i;
+  return perm;
+});
 const ORI = [];
 for (let ri = 0; ri < 24; ri++) {
-  const P = MATS.map(m => {
-    const perm = new Array(54);
-    const rot = v => [m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2], m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2], m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]];
-    for (let i = 0; i < 54; i++) perm[PAIR.get(rot(NORM[i]).join(',') + '|' + rot(POINT[i]).join(',')) ] = i;
-    return perm;
-  })[ri];
+  const P = ROT_PERM[ri];
   const cp2 = [];
   for (let f = 0; f < 6; f++) cp2[f] = FACES[Math.floor(P[9 * f + 4] / 9)];
   const phi = s => relabel(P.map(i => s[i]).join(''), cp2);
@@ -75,55 +67,47 @@ for (let ri = 0; ri < 24; ri++) {
   for (let m = 0; m < 18; m++) tau[m] = targets.indexOf(phi(applyStr(SOLVED, m)));
   ORI.push({ phi, tau });
 }
-
-const inverseCube = (c) => {
-  const inv = new Cube();
-  for (let i = 0; i < 8; i++) { inv.cp[c.cp[i]] = i; inv.co[c.cp[i]] = (3 - c.co[i]) % 3; }
-  for (let i = 0; i < 12; i++) { inv.ep[c.ep[i]] = i; inv.eo[c.ep[i]] = c.eo[i]; }
-  return inv;
-};
+const inverseCube = c => { const inv = new Cube(); for (let i = 0; i < 8; i++) { inv.cp[c.cp[i]] = i; inv.co[c.cp[i]] = (3 - c.co[i]) % 3; } for (let i = 0; i < 12; i++) { inv.ep[c.ep[i]] = i; inv.eo[c.ep[i]] = c.eo[i]; } return inv; };
 const invertMoves = ms => ms.slice().reverse().map(m => (m / 3 | 0) * 3 + (2 - m % 3));
-const conjugateMoves = (ms, tau) => { const it = new Array(18); tau.forEach((t, m) => { it[t] = m; }); return ms.map(m => it[m]); };
-
-// centre-action string �?orientation index
-const centre = ri => { let a = ''; for (let f = 0; f < 6; f++) a += FACES[Math.floor(MATS.map(m => { const perm = new Array(54); const rot = v => [m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2], m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2], m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2]]; for (let i = 0; i < 54; i++) perm[PAIR.get(rot(NORM[i]).join(',') + '|' + rot(POINT[i]).join(','))] = i; return perm; })[ri][9 * f + 4] / 9)]; return a; };
+const conj = (ms, tau) => { const it = new Array(18); tau.forEach((t, m) => { it[t] = m; }); return ms.map(m => it[m]); };
+const centre = ri => { let a = ''; for (let f = 0; f < 6; f++) a += FACES[Math.floor(ROT_PERM[ri][9 * f + 4] / 9)]; return a; };
 const acts = ORI.map((_, ri) => centre(ri));
 const ACT = s => acts.indexOf(s);
 
-// The orientation set: 10 orientations (identity, inverse, and 4 rotations each way).
-// Chosen axes spread the U/D search axis around the cube to find the shallowest view.
-const ORI_LIST = [
+const ORI10 = [
   ["id", 0], ["inv", 0],
   ["rot", "UBRDFL"], ["rot", "ULBDRF"], ["rot", "BRUFLD"], ["rot", "LUFRDB"],
   ["invrot", "UBRDFL"], ["invrot", "ULBDRF"], ["invrot", "BRUFLD"], ["invrot", "LUFRDB"],
 ];
-const FIRST_NODES = 25000000;
-const REST_NODES = 10000000;
+const FIRST_NODES = 8000000;
+const REST_NODES = 4000000;
 
-for (const id of readdirSync(I).sort()) {
-  const cube = Cube.fromFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
-  if (cube === null) throw new Error(id + '/cube.txt names no cube');
-
+function solveOne(cube) {
   let best = null;
   let oi = 0;
-  for (const [kind, param] of ORI_LIST) {
+  for (const [kind, param] of ORI10) {
     const budget = oi === 0 ? FIRST_NODES : REST_NODES; oi++;
     let S = cube, tau = null;
     if (kind === 'id') S = cube;
     else if (kind === 'inv') S = inverseCube(cube);
     else if (kind === 'rot') { S = Cube.fromFacelets(ORI[ACT(param)].phi(cube.toFacelets())); tau = ORI[ACT(param)].tau; }
     else { S = inverseCube(Cube.fromFacelets(ORI[ACT(param)].phi(cube.toFacelets()))); tau = ORI[ACT(param)].tau; }
-
     const r = solve(S, { maxLength: 20, nodes: budget, first: false });
     if (!r.moves) continue;
     let ms = r.moves;
     if (kind === 'inv' || kind === 'invrot') ms = invertMoves(ms);
-    if (tau) ms = conjugateMoves(ms, tau);
+    if (tau) ms = conj(ms, tau);
     if (!best || ms.length < best.length) best = ms;
-    if (best.length <= 17) break; // good enough; stop early
+    if (best.length <= 17) break;
   }
   if (best === null) { const r = solve(cube, { maxLength: 22, nodes: 2000000, first: true }); best = r.moves; }
+  return best;
+}
 
+for (const id of readdirSync(I).sort()) {
+  const cube = Cube.fromFacelets(readFileSync(join(I, id, 'cube.txt'), 'utf8').trim());
+  if (cube === null) throw new Error(id + '/cube.txt names no cube');
+  const best = solveOne(cube);
   mkdirSync(join(O, id), { recursive: true });
   writeFileSync(join(O, id, 'solution.txt'), (best === null ? [] : best).map(moveName).join(' ') + '\n');
 }
